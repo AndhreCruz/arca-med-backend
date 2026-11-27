@@ -93,7 +93,7 @@ CREATE TABLE ejecuciones_ejercicio (
     usuario_id INTEGER REFERENCES usuarios(id),
     correcto BOOLEAN,
     comentario BYTEA,
-    ejecutado_en TIMESTAMP DEFAULT NOW()
+    ejecutado_en TIMESTAMPTZ DEFAULT NOW()
 );
 
 
@@ -211,3 +211,8 @@ ALTER TABLE prediagnosticos
         CHECK (estado_revision IN ('pendiente', 'revisado', 'confirmado')),
     ADD COLUMN confirmado_por INTEGER REFERENCES usuarios(id),
     ADD COLUMN confirmado_en TIMESTAMPTZ;
+
+
+-- Ejecuciones asociadas a la cita en que se asignó el ejercicio
+ALTER TABLE ejecuciones_ejercicio ADD COLUMN cita_id INTEGER REFERENCES citas(id);
+CREATE INDEX idx_ejecuciones_cita ON ejecuciones_ejercicio(cita_id);

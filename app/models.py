@@ -62,7 +62,6 @@ class Documento(Base):
     cita_id = Column(Integer, ForeignKey("citas.id"))
     
 
-
 class MetricaFisica(Base):
     __tablename__ = "metricas_fisicas"
 
@@ -75,7 +74,6 @@ class MetricaFisica(Base):
     lado = Column(String(10))
     cita_id = Column(Integer, ForeignKey("citas.id"))
 
-    
 
 class GuiaClinica(Base):
     __tablename__ = "guias_clinicas"
@@ -140,6 +138,17 @@ class EjecucionEjercicio(Base):
     correcto = Column(Boolean)
     comentario = Column(TextoCifrado)
     ejecutado_en = Column(DateTime(timezone=True), server_default=func.now())
+    cita_id = Column(Integer, ForeignKey("citas.id"))
+
+    ejercicio = relationship("EjercicioRecomendado")
+
+    @property
+    def nombre_ejercicio(self):
+        return self.ejercicio.nombre_ejercicio if self.ejercicio else None
+
+    @property
+    def articulacion(self):
+        return self.ejercicio.articulacion if self.ejercicio else None
 
 
 class AuditoriaLog(Base):

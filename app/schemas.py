@@ -322,17 +322,23 @@ class EjercicioResponse(BaseModel):
 
 class EjecucionCreate(BaseModel):
     correcto: bool
-    comentario: Optional[str] = None
+    comentario: Optional[str] = Field(None, max_length=500)
 
 
 class EjecucionResponse(BaseModel):
     id: int
     ejercicio_id: int
+    cita_id: Optional[int] = None
     correcto: bool
     comentario: Optional[str] = None
+    ejecutado_en: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
+
+
+class EjecucionDetalle(EjecucionResponse):
+    nombre_ejercicio: Optional[str] = None
+    articulacion: Optional[str] = None
 
 
 class EjercicioAsignacion(BaseModel):
