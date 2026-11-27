@@ -216,6 +216,30 @@ def listar_ejercicios_asignados(db: Session, cita_id: int) -> list[dict]:
     ]
 
 
+def nombres_diferenciales(diferenciales) -> list[str]:
+    nombres = []
+    for d in diferenciales or []:
+        if isinstance(d, str):
+            nombres.append(d)
+        elif isinstance(d, dict):
+            nombre = d.get("diagnostico") or d.get("nombre")
+            if nombre:
+                nombres.append(nombre)
+    return nombres
+
+
+def datos_revision(db: Session, prediagnostico: Prediagnostico) -> dict:
+    medico = db.get(Usuario, prediagnostico.confirmado_por) if prediagnostico.confirmado_por else None
+    return {
+        "estado_revision": prediagnostico.estado_revision,
+        "diagnostico_seleccionado": prediagnostico.diagnostico_seleccionado,
+        "diagnostico_manual": prediagnostico.diagnostico_manual,
+        "confirmado_por": prediagnostico.confirmado_por,
+        "confirmado_por_nombre": medico.nombre if medico else None,
+        "confirmado_en": prediagnostico.confirmado_en,
+    }
+
+
 @app.post("/auth/registro", response_model=Token)
 def registro(datos: RegistroPaciente, db: Session = Depends(get_db)):
     # El registro publico siempre crea pacientes.
@@ -524,10 +548,14 @@ def ver_resumen_paciente(
                         usuario_afectado_id=id)
 
     return {
+        "prediagnostico_id": prediagnostico.id,
+        "cita_id": prediagnostico.cita_id,
         "resumen_generado": prediagnostico.resumen_generado,
         "diagnosticos_diferenciales": prediagnostico.diagnosticos_diferenciales,
         "urgencia_sugerida": prediagnostico.urgencia_sugerida,
+        "revisado_por_medico": prediagnostico.revisado_por_medico,
         "metricas_fisicas": metricas,
+        **datos_revision(db, prediagnostico),
     }
 
 
@@ -535,7 +563,7 @@ def ver_resumen_paciente(
 def revisar_resumen(
     id: int,
     datos: RevisarRequest,
-    request: Request,  
+    request: Request,
     usuario_actual: Usuario = Depends(require_role("medico")),
     db: Session = Depends(get_db)
 ):
@@ -545,22 +573,56 @@ def revisar_resumen(
         .order_by(Prediagnostico.creado_en.desc())
         .first()
     )
-
     if not prediagnostico:
-        raise HTTPException(
-            status_code=404,
-            detail="No hay prediagnostico para este paciente"
-        )
+        raise HTTPException(status_code=404, detail="No hay prediagnostico para este paciente")
 
-    prediagnostico.revisado_por_medico = datos.revisado_por_medico
+    seleccionado = datos.diagnostico_seleccionado
+    if seleccionado:
+        # Debe ser uno de los diferenciales sugeridos; se guarda con el nombre exacto de la IA
+        opciones = nombres_diferenciales(prediagnostico.diagnosticos_diferenciales)
+        coincidencia = next((o for o in opciones if o.lower() == seleccionado.lower()), None)
+        if coincidencia is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"El diagnóstico seleccionado no está entre los sugeridos: {opciones}",
+            )
+        seleccionado = coincidencia
+
+    if seleccionado or datos.diagnostico_manual:
+        # Confirmación: guarda la decisión y reemplaza cualquier decisión anterior
+        prediagnostico.diagnostico_seleccionado = seleccionado
+        prediagnostico.diagnostico_manual = datos.diagnostico_manual
+        prediagnostico.estado_revision = "confirmado"
+        prediagnostico.revisado_por_medico = True
+        prediagnostico.confirmado_por = usuario_actual.id
+        prediagnostico.confirmado_en = datetime.now(timezone.utc)
+    elif datos.revisado_por_medico:
+        # Solo marcar como revisado (comportamiento anterior); si ya estaba confirmado, se mantiene
+        prediagnostico.revisado_por_medico = True
+        if prediagnostico.estado_revision != "confirmado":
+            prediagnostico.estado_revision = "revisado"
+    else:
+        # Desmarcar: vuelve a pendiente y se borra la decisión
+        prediagnostico.revisado_por_medico = False
+        prediagnostico.estado_revision = "pendiente"
+        prediagnostico.diagnostico_seleccionado = None
+        prediagnostico.diagnostico_manual = None
+        prediagnostico.confirmado_por = None
+        prediagnostico.confirmado_en = None
 
     db.commit()
     db.refresh(prediagnostico)
 
+    # El texto del diagnóstico NO va a la auditoría (esa tabla no está cifrada)
     registrar_auditoria(db, usuario_actual, "revisar_prediagnostico", request,
                         usuario_afectado_id=id,
-                        detalle=f"revisado={datos.revisado_por_medico}")
-    return prediagnostico
+                        detalle=f"prediagnostico_id={prediagnostico.id}; estado={prediagnostico.estado_revision}")
+
+    return {
+        "id": prediagnostico.id,
+        "revisado_por_medico": prediagnostico.revisado_por_medico,
+        **datos_revision(db, prediagnostico),
+    }
 
 
 @app.get("/pacientes/{id}/sintomas", response_model=list[SintomaDetalle])

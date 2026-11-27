@@ -247,18 +247,51 @@ class PacienteTriage(BaseModel):
     urgencia_sugerida: str
 
 
-class ResumenPaciente(BaseModel):
+EstadoRevision = Literal["pendiente", "revisado", "confirmado"]
+
+
+class RevisionMedica(BaseModel):
+    estado_revision: EstadoRevision
+    diagnostico_seleccionado: Optional[str] = None
+    diagnostico_manual: Optional[str] = None
+    confirmado_por: Optional[int] = None
+    confirmado_por_nombre: Optional[str] = None
+    confirmado_en: Optional[datetime] = None
+
+
+class ResumenPaciente(RevisionMedica):
+    prediagnostico_id: int
+    cita_id: Optional[int] = None
     resumen_generado: str
     diagnosticos_diferenciales: list
     urgencia_sugerida: str
+    revisado_por_medico: bool
     metricas_fisicas: list[MetricaResumen]
 
 
 class RevisarRequest(BaseModel):
-    revisado_por_medico: bool
+    revisado_por_medico: bool = True
+    diagnostico_seleccionado: Optional[str] = Field(None, max_length=300)
+    diagnostico_manual: Optional[str] = Field(None, max_length=500)
+
+    @field_validator("diagnostico_seleccionado", "diagnostico_manual")
+    @classmethod
+    def limpiar_texto(cls, v):
+        if v is None:
+            return None
+        v = v.strip()
+        return v or None
+
+    @model_validator(mode="after")
+    def validar_decision(self):
+        if self.diagnostico_seleccionado and self.diagnostico_manual:
+            raise ValueError("Elige un diagnóstico sugerido o escribe uno manual, no ambos")
+        if (self.diagnostico_seleccionado or self.diagnostico_manual) and not self.revisado_por_medico:
+            raise ValueError("Para confirmar un diagnóstico, revisado_por_medico debe ser true")
+        return self
 
 
-class RevisarResponse(BaseModel):
+class RevisarResponse(RevisionMedica):
     id: int
     revisado_por_medico: bool
 

@@ -201,3 +201,13 @@ CREATE TABLE ejercicios_asignados (
 );
 
 CREATE INDEX idx_ejercicios_asignados_cita ON ejercicios_asignados(cita_id);
+
+
+-- Decisión del médico sobre el prediagnóstico
+ALTER TABLE prediagnosticos
+    ADD COLUMN diagnostico_seleccionado BYTEA,
+    ADD COLUMN diagnostico_manual BYTEA,
+    ADD COLUMN estado_revision VARCHAR(20) NOT NULL DEFAULT 'pendiente'
+        CHECK (estado_revision IN ('pendiente', 'revisado', 'confirmado')),
+    ADD COLUMN confirmado_por INTEGER REFERENCES usuarios(id),
+    ADD COLUMN confirmado_en TIMESTAMPTZ;

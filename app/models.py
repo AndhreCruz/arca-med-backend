@@ -98,6 +98,11 @@ class Prediagnostico(Base):
     revisado_por_medico = Column(Boolean, default=False)
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
     cita_id = Column(Integer, ForeignKey("citas.id"), unique=True)
+    diagnostico_seleccionado = Column(TextoCifrado)
+    diagnostico_manual = Column(TextoCifrado)
+    estado_revision = Column(String(20), nullable=False, default="pendiente")
+    confirmado_por = Column(Integer, ForeignKey("usuarios.id"))
+    confirmado_en = Column(DateTime(timezone=True))
 
 
 class EjercicioRecomendado(Base):
