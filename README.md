@@ -17,6 +17,7 @@ A partir de esta información, ARCA Med genera automáticamente un resumen clín
 2. **Pre-consulta (App, opcional pero recomendada):** antes de la cita, el paciente describe sus síntomas (indicando articulación y lado), adjunta exámenes previos y realiza una evaluación articular con la cámara del celular.
 3. **IA:** al enviar la pre-consulta, ARCA Med genera un resumen clínico y diagnósticos diferenciales con probabilidad, usando la especialidad, los síntomas anonimizados, la evaluación articular y guías clínicas (RAG).
 4. **Médico (Web):** ve sus citas en un calendario y una bandeja de triage ordenada por urgencia, revisa el resumen, los síntomas originales, los documentos y las mediciones, y llega a la consulta preparado.
+5. **Decisión y seguimiento:** el médico confirma un diagnóstico (uno de los sugeridos por la IA o uno propio) y asigna ejercicios de rehabilitación a la cita. El paciente los ve en la app, registra cuando los realiza (con un comentario opcional) y el médico sigue su avance desde la web.
 
 Todo gira en torno a la **cita**: cada pre-consulta, sus mediciones y su prediagnóstico pertenecen a una cita y a su especialidad.
 
@@ -26,8 +27,24 @@ El objetivo es **apoyar y enriquecer** la consulta, entregando al profesional in
 
 No es un sistema omnicanal (cada plataforma no ofrece lo mismo) — las funciones están repartidas según el rol:
 
-- **App (Android)** — exclusiva para el **paciente**: registro/login, perfil con foto, sus citas y la pre-consulta de cada una (síntomas, documentos y evaluación articular por cámara), y los ejercicios de su cita.
-- **Web** — exclusiva para **médico** y **administrador**: el médico ve su calendario de citas (y puede agendar y modificar las suyas), la bandeja de triage, los resúmenes/prediagnósticos y los síntomas, documentos y mediciones del paciente; el administrador gestiona usuarios, guías clínicas, el catálogo de ejercicios y todas las citas (ver [Citas](#citas)).
+- **App (Android)** — exclusiva para el **paciente**: registro/login, perfil con foto, sus citas y la pre-consulta de cada una (síntomas, documentos y evaluación articular por cámara), y los ejercicios que le asigna su médico (registrando cuando los realiza).
+- **Web** — exclusiva para **médico** y **administrador**: el médico ve su calendario de citas (y puede agendar y modificar las suyas), la bandeja de triage, los resúmenes/prediagnósticos y los síntomas, documentos y mediciones del paciente, confirma el diagnóstico, asigna ejercicios y sigue el avance del paciente; el administrador gestiona usuarios, guías clínicas, el catálogo de ejercicios y todas las citas (ver [Citas](#citas)).
+
+## Últimos cambios
+
+Resumen de lo nuevo para integrarlo en la web y la app. El detalle está en cada sección enlazada.
+
+| Qué | Para quién | Dónde |
+|---|---|---|
+| **Métricas con lado y fecha:** el resumen del paciente ahora trae `lado` y `medido_en` en cada medición, ordenadas de la más antigua a la más nueva (para graficar la evolución por articulación y lado) | Web | [Métricas en el resumen](#métricas-en-el-resumen) |
+| **Diagnóstico confirmado:** el médico elige uno de los diferenciales de la IA o escribe uno propio, y queda guardado | Web | [Confirmar el diagnóstico](#confirmar-el-diagnóstico) |
+| **Ejercicios asignados:** el médico asigna ejercicios a una cita con `PUT /citas/{id}/ejercicios` | Web | [Ejercicios asignados y seguimiento](#ejercicios-asignados-y-seguimiento) |
+| ⚠️ **`GET /mis-citas/{id}/ejercicios` cambió:** ahora devuelve **solo** los ejercicios que asignó el médico (antes, todos los de la articulación). Mismo formato, más `indicaciones` y `asignado_en`. Si el médico aún no asigna, viene vacío | App | [Ejercicios asignados y seguimiento](#ejercicios-asignados-y-seguimiento) |
+| **Ejecuciones por cita:** nuevo `POST /mis-citas/{id}/ejercicios/{ejercicio_id}/ejecucion`. El antiguo `POST /ejercicios/{id}/ejecucion` sigue funcionando, pero esas ejecuciones **no las ve el médico** | App | [Ejercicios asignados y seguimiento](#ejercicios-asignados-y-seguimiento) |
+| **Avance del paciente:** el médico ve las ejecuciones y comentarios con `GET /citas/{id}/ejecuciones` | Web | [Ejercicios asignados y seguimiento](#ejercicios-asignados-y-seguimiento) |
+| **Fechas en UTC:** `medido_en` (métricas) y `ejecutado_en` (ejecuciones) ahora vienen con zona horaria (`Z`), igual que las citas | Web y App | [Fechas y zona horaria](#fechas-y-zona-horaria) |
+
+> **Base local:** estos cambios agregaron tablas y columnas. Si tu base local es anterior, recréala (ver [Datos iniciales](#datos-iniciales)). La base de producción ya está actualizada.
 
 ## API en producción
 
@@ -224,7 +241,7 @@ window.open(URL.createObjectURL(blob), "_blank");
 
 - `401 Unauthorized` → no se mandó token, es inválido, expiró, o la cuenta fue desactivada → hay que loguear de nuevo.
 - `403 Forbidden` → el token es válido, pero el rol del usuario no tiene permiso para ese endpoint (ej. un paciente llamando a un endpoint de médico). En el login, también indica que la cuenta está desactivada.
-- `400 Bad Request` → la petición no se puede cumplir por una regla del negocio (ej. una cita en una fecha pasada, una cita ya cancelada que se intenta modificar, una articulación que no corresponde a la especialidad de la cita o un archivo que no es una imagen válida). El mensaje explica el motivo.
+- `400 Bad Request` → la petición no se puede cumplir por una regla del negocio (ej. una cita en una fecha pasada, una cita ya cancelada que se intenta modificar, una articulación que no corresponde a la especialidad de la cita, un archivo que no es una imagen válida, un diagnóstico que no está entre los sugeridos o un ejercicio que no está asignado en la cita). El mensaje explica el motivo.
 - `404 Not Found` → el recurso no existe (paciente, médico, especialidad, documento, ejercicio, usuario, cita, foto de perfil).
 - `403 Forbidden` también aparece si un médico intenta agendar una cita para otro médico.
 - `409 Conflict` → el médico ya tiene una cita en ese horario.
@@ -261,16 +278,18 @@ El flujo completo está explicado en [Pre-consulta](#pre-consulta). `{id}` es el
 | GET | `/mis-citas` | Citas del paciente, de la más próxima a la más lejana, **con el estado de su pre-consulta**. Por defecto solo las próximas; `?solo_proximas=false` incluye también las pasadas |
 | POST | `/mis-citas/{id}/sintomas` | **Paso 1 (requerido).** Síntomas de la cita. Body: `{descripcion, articulacion, lado}` (`articulacion` y `lado` según la especialidad). Se pueden corregir mientras la pre-consulta no se haya enviado |
 | POST | `/mis-citas/{id}/documentos` | **Paso 2 (opcional).** Documento de antecedentes (PDF/JPG/PNG, máx 10MB, `multipart/form-data`, campo `archivo`). Se pueden subir varios |
-| POST | `/mis-citas/{id}/metricas` | **Paso 3 (opcional, recomendado antes de enviar).** Evaluación articular. Body: `{angulo_maximo, angulo_minimo}`. La articulación y el lado se toman de los síntomas |
+| POST | `/mis-citas/{id}/metricas` | **Paso 3 (opcional, recomendado antes de enviar).** Evaluación articular. Body: `{angulo_maximo, angulo_minimo}`. La articulación y el lado se toman de los síntomas. Devuelve `{id, articulacion, lado, angulo_maximo, angulo_minimo, medido_en}` |
 | POST | `/mis-citas/{id}/preconsulta/enviar` | **Paso 4.** Cierra la pre-consulta y genera el prediagnóstico con IA. Devuelve `{cita_id, preconsulta_enviada_en}` |
-| GET | `/mis-citas/{id}/ejercicios` | Ejercicios de la articulación de esa cita: `[{id, nombre_ejercicio, descripcion, articulacion, imagen_url}]` |
+| GET | `/mis-citas/{id}/ejercicios` | Ejercicios **que el médico asignó** en esa cita: `[{id, nombre_ejercicio, descripcion, articulacion, imagen_url, indicaciones, asignado_en}]`. Vacío si aún no asigna (ver [Ejercicios asignados](#ejercicios-asignados-y-seguimiento)) |
+| POST | `/mis-citas/{id}/ejercicios/{ejercicio_id}/ejecucion` | Registra que el paciente realizó un ejercicio asignado. Body: `{correcto, comentario}` (comentario opcional, máx. 500). Devuelve `{id, ejercicio_id, cita_id, correcto, comentario, ejecutado_en}` |
+| GET | `/mis-citas/{id}/ejecuciones` | Historial de ejecuciones del paciente en esa cita, de la más reciente a la más antigua |
 
 ### Paciente (App): otros
 
 | Método | Ruta | Descripción |
 |---|---|---|
 | GET | `/ejercicios` | Catálogo completo (también disponible para médico y admin). Filtro opcional: `?articulacion=rodilla`. Devuelve `[{id, nombre_ejercicio, descripcion, articulacion, imagen_url}]` |
-| POST | `/ejercicios/{id}/ejecucion` | Registra que el paciente realizó el ejercicio. Body: `{correcto, comentario}` (comentario opcional). Devuelve `{id, ejercicio_id, correcto, comentario}` |
+| POST | `/ejercicios/{id}/ejecucion` | ⚠️ **Antiguo, sin cita.** Usar `POST /mis-citas/{id}/ejercicios/{ejercicio_id}/ejecucion`. Sigue funcionando, pero estas ejecuciones **no las ve el médico** |
 | POST | `/sintomas` | ⚠️ **Antiguo, sin cita.** Usar `POST /mis-citas/{id}/sintomas`. Se mantiene por compatibilidad |
 | POST | `/documentos` | ⚠️ **Antiguo, sin cita.** Usar `POST /mis-citas/{id}/documentos` |
 | POST | `/metricas` | ⚠️ **Antiguo, sin cita.** Usar `POST /mis-citas/{id}/metricas`. Body: `{articulacion, lado, angulo_maximo, angulo_minimo}` |
@@ -284,8 +303,11 @@ El flujo completo está explicado en [Pre-consulta](#pre-consulta). `{id}` es el
 | PATCH | `/citas/{id}` | Reprograma, cancela o completa **sus propias** citas. Se envían **solo** los campos a cambiar: `{fecha_hora, duracion_minutos, motivo, estado}` |
 | GET | `/pacientes` | Lista los pacientes activos, ordenados por nombre. Búsqueda opcional: `?nombre=juan`. Devuelve `[{id, nombre, email}]` |
 | GET | `/pacientes/triage` | Pacientes con prediagnóstico pendiente de revisión, ordenados por urgencia (alta → media → baja) |
-| GET | `/pacientes/{id}/resumen` | Último prediagnóstico generado por IA para el paciente: resumen, diagnósticos diferenciales con probabilidad, urgencia sugerida y métricas físicas (ver [Prediagnóstico con IA](#prediagnóstico-con-ia)) |
-| POST | `/pacientes/{id}/resumen/revisar` | Marca el prediagnóstico como revisado (sale de la bandeja de triage). Body: `{revisado_por_medico: true}` |
+| GET | `/pacientes/{id}/resumen` | Último prediagnóstico generado por IA para el paciente: resumen, diagnósticos diferenciales con probabilidad, urgencia sugerida, **la decisión del médico** y las métricas físicas con lado y fecha (ver [Prediagnóstico con IA](#prediagnóstico-con-ia)) |
+| POST | `/pacientes/{id}/resumen/revisar` | Marca el prediagnóstico como revisado (sale de la bandeja de triage) y, opcionalmente, **confirma un diagnóstico**. Body: `{revisado_por_medico: true}` o `{diagnostico_seleccionado}` o `{diagnostico_manual}` (ver [Confirmar el diagnóstico](#confirmar-el-diagnóstico)) |
+| PUT | `/citas/{id}/ejercicios` | Asigna ejercicios a una cita **propia**. Body: `{ejercicios: [{ejercicio_id, indicaciones}]}`. La lista **reemplaza** la anterior (vacía = quitar todos) |
+| GET | `/citas/{id}/ejercicios` | Ejercicios asignados en esa cita |
+| GET | `/citas/{id}/ejecuciones` | Avance del paciente: ejecuciones de los ejercicios de esa cita, con su comentario, de la más reciente a la más antigua |
 | GET | `/pacientes/{id}/sintomas` | Síntomas escritos por el paciente, texto original, del más reciente al más antiguo: `[{id, descripcion, creado_en, cita_id, articulacion, lado}]` (`cita_id`, `articulacion` y `lado` vienen cuando el síntoma es de una pre-consulta) |
 | GET | `/pacientes/{id}/documentos` | Documentos subidos por el paciente: `[{id, nombre_archivo, tipo_archivo, subido_en}]` |
 | GET | `/pacientes/{id}/documentos/{doc_id}/archivo` | Devuelve el archivo (PDF/imagen) para verlo o descargarlo (ver ejemplo arriba) |
@@ -314,7 +336,7 @@ El flujo completo está explicado en [Pre-consulta](#pre-consulta). `{id}` es el
 | GET | `/auditoria/logs` | Lista los registros de auditoría, del más reciente al más antiguo. Filtros opcionales: `?usuario_id=`, `?usuario_afectado_id=`, `?accion=`, `?limite=` (100 por defecto, máx. 500). Devuelve `[{id, usuario_id, rol, accion, usuario_afectado_id, detalle, ip, fecha}]` |
 | GET | `/auditoria/verificar` | Recalcula la cadena de hash y confirma que ningún registro fue alterado. Devuelve `{integra, total_revisados, id_con_error, motivo}` |
 
-**Qué se registra:** cada vez que un médico accede a datos de un paciente (`ver_pacientes`, `ver_triage`, `ver_resumen`, `revisar_prediagnostico`, `ver_sintomas`, `ver_documentos`, `descargar_documento`, `ver_citas`), cada cita creada o modificada por un médico o un admin (`crear_cita`, `editar_cita`) y cada acción de un admin (`crear_usuario`, `editar_usuario`, `crear_guia`, `crear_ejercicio`, `subir_imagen_ejercicio`). Al editar un usuario se guardan solo los nombres de los campos cambiados, nunca sus valores (por ejemplo, nunca la contraseña).
+**Qué se registra:** cada vez que un médico accede a datos de un paciente (`ver_pacientes`, `ver_triage`, `ver_resumen`, `revisar_prediagnostico`, `ver_sintomas`, `ver_documentos`, `descargar_documento`, `ver_citas`, `ver_ejercicios_asignados`, `ver_ejecuciones`), cada asignación de ejercicios (`asignar_ejercicios`), cada cita creada o modificada por un médico o un admin (`crear_cita`, `editar_cita`) y cada acción de un admin (`crear_usuario`, `editar_usuario`, `crear_guia`, `crear_ejercicio`, `subir_imagen_ejercicio`). Al editar un usuario se guardan solo los nombres de los campos cambiados, nunca sus valores (por ejemplo, nunca la contraseña). Al revisar un prediagnóstico se guarda solo el estado (`pendiente`, `revisado` o `confirmado`), nunca el texto del diagnóstico.
 
 **Cómo se protege:** los registros no se pueden modificar ni borrar (triggers en la base de datos). Además, cada registro guarda el hash SHA-256 del anterior, formando una cadena: si alguien altera un registro directamente en la base, `/auditoria/verificar` lo detecta e indica cuál.
 
@@ -444,6 +466,7 @@ Todos los endpoints de citas (`/mis-citas`, `/citas`) devuelven el mismo formato
 
 ### Fechas y zona horaria
 
+- Esto aplica a **todas** las fechas con hora de la API: citas, `medido_en` (métricas), `ejecutado_en` (ejecuciones), `asignado_en`, `confirmado_en`, `preconsulta_enviada_en`, etc.
 - La API **devuelve** las fechas en UTC (terminan en `Z`). `2026-11-21T12:00:00Z` son las **09:00 en Chile**. **Siempre** hay que convertirlas a la hora local antes de mostrarlas:
   - JavaScript: `new Date(cita.fecha_hora)`.
   - Kotlin: `OffsetDateTime.parse(cita.fecha_hora).atZoneSameInstant(ZoneId.systemDefault())`.
@@ -592,7 +615,7 @@ La app **no pregunta qué articulación evaluar**: usa `preconsulta.articulacion
 ```
 
 - Requiere que los síntomas ya estén registrados (si no, `400`).
-- La API guarda la medición con la articulación y el lado de los síntomas, así siempre coinciden con lo que el paciente declaró.
+- La API guarda la medición con la articulación y el lado de los síntomas, así siempre coinciden con lo que el paciente declaró. La fecha y hora de la medición (`medido_en`) la pone la API.
 - Ángulos entre 0 y 180, y `angulo_minimo` no puede ser mayor que `angulo_maximo` (`422`).
 - Se puede hacer antes o después de enviar, hasta la hora de la cita. **Si se hace antes de enviar, la IA la considera en el prediagnóstico**; si se hace después, solo la ve el médico. Por eso conviene recomendarla en el momento ("Te recomendamos hacerla ahora: así tu médico recibe un análisis más completo"), con la opción "Más tarde".
 
@@ -602,7 +625,7 @@ La app **no pregunta qué articulación evaluar**: usa `preconsulta.articulacion
 
 ### Ejercicios de la cita
 
-`GET /mis-citas/{id}/ejercicios` devuelve los ejercicios de la articulación indicada en los síntomas; si aún no hay síntomas, los de todas las articulaciones de la especialidad. Funciona también después de la cita.
+`GET /mis-citas/{id}/ejercicios` devuelve **solo** los ejercicios que el médico asignó en esa cita. Ver [Ejercicios asignados y seguimiento](#ejercicios-asignados-y-seguimiento).
 
 ### Ejemplo en Kotlin
 
@@ -661,7 +684,15 @@ interface ApiService {
     suspend fun ejerciciosCita(
         @Header("Authorization") token: String,
         @Path("id") citaId: Int
-    ): List<EjercicioResponse>
+    ): List<EjercicioAsignadoResponse>
+
+    @POST("mis-citas/{id}/ejercicios/{ejercicioId}/ejecucion")
+    suspend fun registrarEjecucion(
+        @Header("Authorization") token: String,
+        @Path("id") citaId: Int,
+        @Path("ejercicioId") ejercicioId: Int,
+        @Body datos: EjecucionRequest   // {correcto, comentario?}
+    ): EjecucionResponse
 }
 ```
 
@@ -716,20 +747,187 @@ La evaluación articular es **referencial**: son ángulos medidos con la cámara
 ### Cómo lo ve el médico
 
 - `GET /pacientes/triage`: pacientes con prediagnóstico pendiente, ordenados por urgencia.
-- `GET /pacientes/{id}/resumen`: el prediagnóstico más reciente del paciente, con sus métricas.
-- `POST /pacientes/{id}/resumen/revisar`: lo marca como revisado y sale de la bandeja.
+- `GET /pacientes/{id}/resumen`: el prediagnóstico más reciente del paciente, con la decisión del médico y sus métricas.
+- `POST /pacientes/{id}/resumen/revisar`: lo marca como revisado (sale de la bandeja) y permite confirmar un diagnóstico.
+
+`GET /pacientes/{id}/resumen` devuelve:
+
+```json
+{
+  "prediagnostico_id": 12,
+  "cita_id": 4,
+  "resumen_generado": "Paciente de 36 años...",
+  "diagnosticos_diferenciales": [
+    {"diagnostico": "Tendinopatía del manguito rotador", "probabilidad": 50},
+    {"diagnostico": "Síndrome de pinzamiento subacromial", "probabilidad": 30},
+    {"diagnostico": "Capsulitis adhesiva (hombro congelado)", "probabilidad": 20}
+  ],
+  "urgencia_sugerida": "media",
+  "revisado_por_medico": true,
+  "estado_revision": "confirmado",
+  "diagnostico_seleccionado": "Síndrome de pinzamiento subacromial",
+  "diagnostico_manual": null,
+  "confirmado_por": 3,
+  "confirmado_por_nombre": "Camila Rojas",
+  "confirmado_en": "2026-11-27T20:15:00Z",
+  "metricas_fisicas": [
+    {"articulacion": "hombro", "lado": "izquierdo", "angulo_maximo": 95.0, "angulo_minimo": 10.0, "medido_en": "2026-11-26T22:40:00Z"},
+    {"articulacion": "hombro", "lado": "izquierdo", "angulo_maximo": 102.0, "angulo_minimo": 8.0, "medido_en": "2026-11-27T13:05:00Z"}
+  ]
+}
+```
+
+### Confirmar el diagnóstico
+
+Después de revisar las sugerencias, el médico registra su decisión con `POST /pacientes/{id}/resumen/revisar`. Hay dos formas de confirmar, **excluyentes** (una u otra, nunca ambas):
+
+- **`diagnostico_seleccionado`**: el médico está de acuerdo con uno de los diferenciales de la IA y lo elige. Debe ser uno de los de `diagnosticos_diferenciales` (se acepta sin distinguir mayúsculas y se guarda con el nombre exacto de la IA). Si no está en la lista, responde `400` con las opciones.
+  ```json
+  {"diagnostico_seleccionado": "Síndrome de pinzamiento subacromial"}
+  ```
+- **`diagnostico_manual`**: el médico no está de acuerdo con ninguna sugerencia y escribe su propio diagnóstico (texto libre, máx. 500).
+  ```json
+  {"diagnostico_manual": "Bursitis subacromial"}
+  ```
+
+Así queda registrado si el médico **aceptó** una sugerencia de la IA o la **corrigió**.
+
+**Estados (`estado_revision`):**
+
+| Estado | Significado | Cómo se llega |
+|---|---|---|
+| `pendiente` | Nadie lo ha revisado (aparece en la bandeja de triage) | Estado inicial, o `{"revisado_por_medico": false}` (borra cualquier decisión) |
+| `revisado` | Revisado, sin diagnóstico confirmado | `{"revisado_por_medico": true}` (como funcionaba antes) |
+| `confirmado` | Con diagnóstico confirmado | Enviando `diagnostico_seleccionado` o `diagnostico_manual` |
+
+**Reglas:**
+- Confirmar de nuevo **reemplaza** la decisión anterior (por ejemplo, cambiar de un diferencial a un diagnóstico manual).
+- Enviar solo `{"revisado_por_medico": true}` sobre uno ya confirmado **no** borra la confirmación.
+- `confirmado_por`, `confirmado_por_nombre` y `confirmado_en` los pone la API.
+- El diagnóstico confirmado se guarda **cifrado**.
+- Las probabilidades de la IA siguen siendo **orientativas**, no probabilidades clínicas validadas.
+
+Devuelve `{id, revisado_por_medico, estado_revision, diagnostico_seleccionado, diagnostico_manual, confirmado_por, confirmado_por_nombre, confirmado_en}`.
+
+### Métricas en el resumen
+
+`metricas_fisicas` trae **todas** las mediciones del paciente, ordenadas de la **más antigua a la más nueva**, cada una con `articulacion`, `lado` (`null` en `cervical` y `lumbar`) y `medido_en` (UTC). Para graficar la evolución, agruparlas por articulación y lado, y mostrar el selector de lado solo si hay mediciones de ambos:
+
+```js
+const series = {};
+for (const m of resumen.metricas_fisicas) {
+  const clave = m.lado ? `${m.articulacion} · ${m.lado}` : m.articulacion; // "rodilla · derecho"
+  (series[clave] ??= []).push({
+    fecha: new Date(m.medido_en), // hora local
+    maximo: m.angulo_maximo,
+    minimo: m.angulo_minimo,
+  });
+}
+```
 
 El sistema **sugiere, no diagnostica**: la decisión clínica siempre es del médico.
+
+## Ejercicios asignados y seguimiento
+
+Después de revisar la pre-consulta (o en la consulta), el médico **asigna ejercicios** del catálogo a la cita. El paciente ve en la app **exactamente** esos ejercicios, registra cada vez que los realiza y el médico sigue su avance.
+
+### Médico: asignar (`PUT /citas/{id}/ejercicios`)
+
+Se envía la **lista completa** de ejercicios de la cita. La lista **reemplaza** la anterior: para agregar uno, se envían los que ya estaban más el nuevo; para quitar todos, una lista vacía.
+
+```json
+{
+  "ejercicios": [
+    {"ejercicio_id": 1, "indicaciones": "3 series de 10, una vez al día"},
+    {"ejercicio_id": 4}
+  ]
+}
+```
+
+- Los ids se obtienen del catálogo (`GET /ejercicios`, filtrable por `?articulacion=`).
+- `indicaciones` es opcional (máx. 300) y se guarda **cifrada**.
+- Máximo 20 ejercicios por cita, sin repetir (`422`).
+- Solo en citas **propias** (otra cita responde `404`) y no canceladas (`400`).
+- Si algún ejercicio no existe, responde `404` indicando cuáles.
+
+Para cargar lo ya asignado (por ejemplo, al abrir la ficha): `GET /citas/{id}/ejercicios`.
+
+### Formato de un ejercicio asignado
+
+`PUT` y `GET /citas/{id}/ejercicios` (médico) y `GET /mis-citas/{id}/ejercicios` (paciente) devuelven el mismo formato. Es el de `/ejercicios` más los datos de la asignación; el `id` es el **del ejercicio**:
+
+```json
+[
+  {
+    "id": 1,
+    "nombre_ejercicio": "Extensión de rodilla sentado",
+    "descripcion": "Sentado, extiende la rodilla lentamente...",
+    "articulacion": "rodilla",
+    "imagen_url": "/ejercicios/1/imagen?v=3f9a1c2e",
+    "indicaciones": "3 series de 10, una vez al día",
+    "asignado_en": "2026-11-27T20:30:00Z"
+  }
+]
+```
+
+### Paciente: ver y realizar los ejercicios (App)
+
+1. `GET /mis-citas/{id}/ejercicios`: los ejercicios que asignó el médico. Si viene vacío, mostrar algo como *"Tu profesional aún no te ha asignado ejercicios"*.
+2. Cuando el paciente realiza uno: `POST /mis-citas/{id}/ejercicios/{ejercicio_id}/ejecucion`
+   ```json
+   {"correcto": true, "comentario": "Me costó un poco al final"}
+   ```
+   - `comentario` es opcional (máx. 500) y se guarda **cifrado**.
+   - Solo acepta ejercicios asignados en esa cita (`400` si no) y citas no canceladas (`400`).
+   - Se puede registrar varias veces (cada vez que lo hace).
+3. `GET /mis-citas/{id}/ejecuciones`: su historial en esa cita.
+
+```kotlin
+data class EjercicioAsignadoResponse(
+    val id: Int,                 // id del ejercicio
+    val nombre_ejercicio: String,
+    val descripcion: String?,
+    val articulacion: String,
+    val imagen_url: String?,
+    val indicaciones: String?,
+    val asignado_en: String
+)
+
+data class EjecucionRequest(val correcto: Boolean, val comentario: String? = null)
+```
+
+### Médico: avance del paciente (`GET /citas/{id}/ejecuciones`)
+
+Devuelve las ejecuciones de la cita, de la más reciente a la más antigua:
+
+```json
+[
+  {
+    "id": 8,
+    "ejercicio_id": 1,
+    "cita_id": 4,
+    "nombre_ejercicio": "Extensión de rodilla sentado",
+    "articulacion": "rodilla",
+    "correcto": true,
+    "comentario": "Me costó un poco al final",
+    "ejecutado_en": "2026-11-28T14:10:00Z"
+  }
+]
+```
+
+`GET /mis-citas/{id}/ejecuciones` (paciente) devuelve el mismo formato.
+
+> Las ejecuciones registradas con el endpoint antiguo `POST /ejercicios/{id}/ejecucion` no tienen cita, por lo que **no aparecen** aquí.
 
 ## Seguridad de los datos
 
 - **Contraseñas:** se guardan con hash bcrypt, nunca en texto plano.
 - **Acceso por rol:** cada endpoint exige un token JWT y valida el rol (paciente, médico o admin).
-- **Cifrado en la base (AES-256-GCM):** se guardan cifrados el texto de los síntomas, el resumen generado por la IA, los comentarios de las ejecuciones de ejercicios, los documentos (nombre y contenido), el teléfono y la foto de perfil. El cifrado y descifrado es automático: la API siempre responde con los datos legibles, pero quien acceda directamente a la base solo ve bytes ilegibles. Además, GCM detecta si un dato cifrado fue alterado.
+- **Cifrado en la base (AES-256-GCM):** se guardan cifrados el texto de los síntomas, el resumen generado por la IA, el diagnóstico confirmado por el médico (seleccionado o manual), las indicaciones de los ejercicios asignados, los comentarios de las ejecuciones de ejercicios, los documentos (nombre y contenido), el teléfono y la foto de perfil. El cifrado y descifrado es automático: la API siempre responde con los datos legibles, pero quien acceda directamente a la base solo ve bytes ilegibles. Además, GCM detecta si un dato cifrado fue alterado.
 - **Datos que no se cifran:** ángulos, urgencia, diagnósticos diferenciales, fechas (incluida la de nacimiento), sexo, ids, guías clínicas, ejercicios y el motivo de las citas. No identifican al paciente por sí solos y se necesitan para filtrar y ordenar.
 - **Fotos de perfil:** al subirlas se eliminan sus metadatos EXIF (que pueden incluir la ubicación GPS donde se tomó la foto).
 - **IA:** a OpenAI se envían los síntomas anonimizados (sin RUT, email ni teléfono), la especialidad, la articulación y el lado, la edad y el sexo, y los ángulos de la evaluación articular. **Nunca** el nombre, el email, el teléfono ni los documentos del paciente (ver [Prediagnóstico con IA](#prediagnóstico-con-ia)).
-- **Auditoría:** los accesos de médicos a datos de pacientes y las acciones de administradores quedan registrados en una bitácora inmutable (ver [Auditoría](#auditoría-administrador)).
+- **Auditoría:** los accesos de médicos a datos de pacientes, sus asignaciones de ejercicios y las acciones de administradores quedan registrados en una bitácora inmutable (ver [Auditoría](#auditoría-administrador)).
 
 ## Registro y gestión de usuarios
 
