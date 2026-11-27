@@ -47,7 +47,7 @@ CREATE TABLE metricas_fisicas (
     lado VARCHAR(10),
     angulo_maximo NUMERIC(5,2),
     angulo_minimo NUMERIC(5,2),
-    medido_en TIMESTAMP DEFAULT NOW()
+    medido_en TIMESTAMPTZ DEFAULT NOW()
 );
 
 

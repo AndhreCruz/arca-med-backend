@@ -486,6 +486,7 @@ def ver_resumen_paciente(
     metricas = (
         db.query(MetricaFisica)
         .filter(MetricaFisica.usuario_id == id)
+        .order_by(MetricaFisica.medido_en)
         .all()
     )
 

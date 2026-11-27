@@ -214,6 +214,7 @@ class MetricaResponse(BaseModel):
     lado: Optional[str] = None
     angulo_maximo: float
     angulo_minimo: float
+    medido_en: datetime
 
     class Config:
         from_attributes = True
@@ -224,6 +225,7 @@ class MetricaResumen(BaseModel):
     lado: Optional[str] = None
     angulo_maximo: float
     angulo_minimo: float
+    medido_en: datetime
 
 
 class GuiaClinicaCreate(BaseModel):
@@ -243,12 +245,6 @@ class PacienteTriage(BaseModel):
     usuario_id: int
     nombre: str
     urgencia_sugerida: str
-
-
-class MetricaResumen(BaseModel):
-    articulacion: str
-    angulo_maximo: float
-    angulo_minimo: float
 
 
 class ResumenPaciente(BaseModel):
