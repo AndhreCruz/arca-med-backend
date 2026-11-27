@@ -100,7 +100,6 @@ class Prediagnostico(Base):
     cita_id = Column(Integer, ForeignKey("citas.id"), unique=True)
 
 
-
 class EjercicioRecomendado(Base):
     __tablename__ = "ejercicios_recomendados"
 
@@ -112,6 +111,19 @@ class EjercicioRecomendado(Base):
     imagen = deferred(Column(LargeBinary))
     imagen_tipo = Column(String(50))
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class EjercicioAsignado(Base):
+    __tablename__ = "ejercicios_asignados"
+
+    id = Column(Integer, primary_key=True)
+    cita_id = Column(Integer, ForeignKey("citas.id"), nullable=False)
+    ejercicio_id = Column(Integer, ForeignKey("ejercicios_recomendados.id"), nullable=False)
+    medico_id = Column(Integer, ForeignKey("usuarios.id"), nullable=False)
+    indicaciones = Column(TextoCifrado)
+    asignado_en = Column(DateTime(timezone=True), server_default=func.now())
+
+    ejercicio = relationship("EjercicioRecomendado")
 
 
 class EjecucionEjercicio(Base):

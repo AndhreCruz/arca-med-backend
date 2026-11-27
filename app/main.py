@@ -18,7 +18,7 @@ from database import get_db
 from models import (
     Usuario, Sintoma, Documento, MetricaFisica, GuiaClinica,
     Prediagnostico, EjercicioRecomendado, EjecucionEjercicio,
-    AuditoriaLog, Cita, Especialidad
+    AuditoriaLog, Cita, Especialidad, EjercicioAsignado
 )
 from schemas import (
     RegistroPaciente, UsuarioCreateAdmin,
@@ -35,7 +35,9 @@ from schemas import (
     AuditoriaLogResponse, VerificacionAuditoriaResponse,
     PacienteListado, CitaCreate, CitaUpdate, CitaResponse, EstadoCita,
     PerfilUpdate, PerfilResponse, EspecialidadResponse,
-    SintomaPreconsultaCreate, SintomaPreconsultaResponse, MetricaPreconsultaCreate, PreconsultaEnviadaResponse
+    SintomaPreconsultaCreate, SintomaPreconsultaResponse, 
+    MetricaPreconsultaCreate, PreconsultaEnviadaResponse,
+    AsignarEjerciciosRequest, EjercicioAsignadoResponse
 )
 from auth import hash_password, verify_password, create_token
 from deps import get_current_user, require_role
@@ -81,7 +83,6 @@ orden_urgencia = case(
 )
 
 DURACION_MAXIMA_CITA = 180  # minutos, igual que el CHECK de la tabla
-
 
 def obtener_cita_para_preconsulta(db: Session, cita_id: int, paciente: Usuario) -> Cita:
     cita = db.query(Cita).filter(Cita.id == cita_id, Cita.paciente_id == paciente.id).first()
@@ -184,6 +185,35 @@ def obtener_paciente_o_404(db: Session, paciente_id: int) -> Usuario:
     if not paciente:
         raise HTTPException(status_code=404, detail="Paciente no encontrado")
     return paciente
+
+
+def obtener_cita_del_medico(db: Session, cita_id: int, medico: Usuario) -> Cita:
+    cita = db.query(Cita).filter(Cita.id == cita_id, Cita.medico_id == medico.id).first()
+    if not cita:
+        raise HTTPException(status_code=404, detail="Cita no encontrada")
+    return cita
+
+
+def listar_ejercicios_asignados(db: Session, cita_id: int) -> list[dict]:
+    asignaciones = (
+        db.query(EjercicioAsignado)
+        .join(EjercicioRecomendado)
+        .filter(EjercicioAsignado.cita_id == cita_id)
+        .order_by(EjercicioRecomendado.articulacion, EjercicioRecomendado.nombre_ejercicio)
+        .all()
+    )
+    return [
+        {
+            "id": a.ejercicio.id,
+            "nombre_ejercicio": a.ejercicio.nombre_ejercicio,
+            "descripcion": a.ejercicio.descripcion,
+            "articulacion": a.ejercicio.articulacion,
+            "imagen_url": a.ejercicio.imagen_url,
+            "indicaciones": a.indicaciones,
+            "asignado_en": a.asignado_en,
+        }
+        for a in asignaciones
+    ]
 
 
 @app.post("/auth/registro", response_model=Token)
@@ -885,6 +915,59 @@ def editar_cita(
     return cita
 
 
+@app.put("/citas/{cita_id}/ejercicios", response_model=list[EjercicioAsignadoResponse])
+def asignar_ejercicios(
+    cita_id: int,
+    datos: AsignarEjerciciosRequest,
+    request: Request,
+    usuario_actual: Usuario = Depends(require_role("medico")),
+    db: Session = Depends(get_db)
+):
+    cita = obtener_cita_del_medico(db, cita_id, usuario_actual)
+    if cita.estado == "cancelada":
+        raise HTTPException(status_code=400, detail="No se pueden asignar ejercicios a una cita cancelada")
+
+    ids = [e.ejercicio_id for e in datos.ejercicios]
+    if ids:
+        existentes = {
+            fila.id for fila in
+            db.query(EjercicioRecomendado.id).filter(EjercicioRecomendado.id.in_(ids))
+        }
+        faltantes = set(ids) - existentes
+        if faltantes:
+            raise HTTPException(status_code=404, detail=f"Ejercicios no encontrados: {sorted(faltantes)}")
+
+    # La lista enviada reemplaza la asignación anterior completa
+    db.query(EjercicioAsignado).filter(EjercicioAsignado.cita_id == cita.id).delete()
+    for e in datos.ejercicios:
+        db.add(EjercicioAsignado(
+            cita_id=cita.id,
+            ejercicio_id=e.ejercicio_id,
+            medico_id=usuario_actual.id,
+            indicaciones=e.indicaciones,
+        ))
+    db.commit()
+
+    registrar_auditoria(db, usuario_actual, "asignar_ejercicios", request,
+                        usuario_afectado_id=cita.paciente_id,
+                        detalle=f"cita_id={cita.id}; ejercicios={ids}")
+    return listar_ejercicios_asignados(db, cita.id)
+
+
+@app.get("/citas/{cita_id}/ejercicios", response_model=list[EjercicioAsignadoResponse])
+def ver_ejercicios_asignados(
+    cita_id: int,
+    request: Request,
+    usuario_actual: Usuario = Depends(require_role("medico")),
+    db: Session = Depends(get_db)
+):
+    cita = obtener_cita_del_medico(db, cita_id, usuario_actual)
+
+    registrar_auditoria(db, usuario_actual, "ver_ejercicios_asignados", request,
+                        usuario_afectado_id=cita.paciente_id, detalle=f"cita_id={cita.id}")
+    return listar_ejercicios_asignados(db, cita.id)
+
+
 @app.get("/especialidades", response_model=list[EspecialidadResponse])
 def listar_especialidades(
     usuario_actual: Usuario = Depends(get_current_user),
@@ -1010,7 +1093,7 @@ def enviar_preconsulta(
     return {"cita_id": cita.id, "preconsulta_enviada_en": cita.preconsulta_enviada_en}
 
 
-@app.get("/mis-citas/{cita_id}/ejercicios", response_model=list[EjercicioResponse])
+@app.get("/mis-citas/{cita_id}/ejercicios", response_model=list[EjercicioAsignadoResponse])
 def listar_ejercicios_cita(
     cita_id: int,
     usuario_actual: Usuario = Depends(require_role("paciente")),
@@ -1020,12 +1103,5 @@ def listar_ejercicios_cita(
     if not cita:
         raise HTTPException(status_code=404, detail="Cita no encontrada")
 
-    # Si ya indicó la articulación en sus síntomas, solo esa; si no, las de la especialidad
-    articulaciones = [cita.sintoma.articulacion] if cita.sintoma else cita.articulaciones
-
-    return (
-        db.query(EjercicioRecomendado)
-        .filter(EjercicioRecomendado.articulacion.in_(articulaciones))
-        .order_by(EjercicioRecomendado.articulacion, EjercicioRecomendado.nombre_ejercicio)
-        .all()
-    )
+    # Solo los ejercicios que el médico asignó en esta cita
+    return listar_ejercicios_asignados(db, cita.id)

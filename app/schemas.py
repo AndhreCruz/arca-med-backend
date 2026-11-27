@@ -302,6 +302,27 @@ class EjecucionResponse(BaseModel):
         from_attributes = True
 
 
+class EjercicioAsignacion(BaseModel):
+    ejercicio_id: int
+    indicaciones: Optional[str] = Field(None, max_length=300)
+
+
+class AsignarEjerciciosRequest(BaseModel):
+    ejercicios: list[EjercicioAsignacion] = Field(max_length=20)
+
+    @model_validator(mode="after")
+    def sin_repetidos(self):
+        ids = [e.ejercicio_id for e in self.ejercicios]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Hay ejercicios repetidos en la lista")
+        return self
+
+
+class EjercicioAsignadoResponse(EjercicioResponse):
+    indicaciones: Optional[str] = None
+    asignado_en: datetime
+
+
 class AuditoriaLogResponse(BaseModel):
     id: int
     usuario_id: int | None

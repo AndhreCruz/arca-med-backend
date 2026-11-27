@@ -167,7 +167,6 @@ CREATE INDEX idx_citas_paciente ON citas(paciente_id);
 
 
 -- ===================== PRE-CONSULTA POR CITA =====================
--- Va al final porque estas columnas referencian a "citas", que se crea más arriba.
 
 ALTER TABLE sintomas
     ADD COLUMN cita_id INTEGER UNIQUE REFERENCES citas(id),
@@ -188,3 +187,17 @@ ALTER TABLE citas
 
 CREATE INDEX idx_documentos_cita ON documentos(cita_id);
 CREATE INDEX idx_metricas_cita ON metricas_fisicas(cita_id);
+
+
+-- Ejercicios que el médico asigna al paciente en una cita
+CREATE TABLE ejercicios_asignados (
+    id SERIAL PRIMARY KEY,
+    cita_id INTEGER NOT NULL REFERENCES citas(id) ON DELETE CASCADE,
+    ejercicio_id INTEGER NOT NULL REFERENCES ejercicios_recomendados(id),
+    medico_id INTEGER NOT NULL REFERENCES usuarios(id),
+    indicaciones BYTEA,
+    asignado_en TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (cita_id, ejercicio_id)
+);
+
+CREATE INDEX idx_ejercicios_asignados_cita ON ejercicios_asignados(cita_id);
